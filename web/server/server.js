@@ -61,9 +61,8 @@ app.post("/verify", async (req, res) => {
             });
         }
 
-        // Extract the Merkle root from public signals
-        // Signal order: root, targetPhrase[0..24], chunkHashOut
-        const submittedRoot = publicSignals[0];
+        // Public signal order is: chunkHashOut, root, targetPhrase[0..24]
+        const submittedRoot = publicSignals[1];
         
         // Step 1: Check document registry
         if (registry.length > 0 && !registry.includes(submittedRoot)) {
@@ -86,7 +85,7 @@ app.post("/verify", async (req, res) => {
         // Extract human-readable info from public signals
         const phraseLength = 25;
         let phraseStr = "";
-        for (let i = 1; i <= phraseLength && i < publicSignals.length; i++) {
+        for (let i = 2; i < 2 + phraseLength && i < publicSignals.length; i++) {
             phraseStr += String.fromCharCode(parseInt(publicSignals[i]));
         }
 

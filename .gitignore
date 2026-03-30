@@ -6,6 +6,8 @@ input/
 web/client/dist/
 web/client/node_modules/
 web/server/node_modules/
+Prompt.txt
+prompt.txt
 
 
 # memory

@@ -4,15 +4,12 @@ import { Points, PointMaterial } from "@react-three/drei";
 import { motion, AnimatePresence } from "framer-motion";
 import {
     UploadCloud, ShieldAlert, Lock, Fingerprint,
-    CheckCircle, XCircle, Activity, FileSearch,
+    CheckCircle, XCircle, FileSearch,
     Shield, Eye, EyeOff, Cpu
 } from "lucide-react";
 import * as snarkjs from "snarkjs";
 import "./index.css";
 
-// ============================================================================
-// 3D Animated Background — Floating Node Network
-// ============================================================================
 function NodeNetwork() {
     const ref = useRef();
     const positions = useMemo(() => {
@@ -46,11 +43,19 @@ function NodeNetwork() {
     );
 }
 
-// ============================================================================
-// Main Application
-// ============================================================================
+const CIRCUIT_PHRASE = "Confidential: Toxic Waste";
+const CIRCUIT_PHRASE_LENGTH = CIRCUIT_PHRASE.length;
+const CIRCUIT_MERKLE_DEPTH = 5;
+
+function textToAscii(text, length) {
+    const arr = new Array(length).fill(0);
+    for (let i = 0; i < Math.min(text.length, length); i++) {
+        arr[i] = text.charCodeAt(i);
+    }
+    return arr;
+}
+
 function App() {
-    // Steps: 0=idle, 1=reading, 2=searching, 3=witness, 4=proving, 5=verifying, 6=complete
     const [currentStep, setCurrentStep] = useState(0);
     const [resultTitle, setResultTitle] = useState("");
     const [resultMsg, setResultMsg] = useState("");
@@ -63,20 +68,18 @@ function App() {
         { title: "Phrase Search", icon: <Eye size={18} /> },
         { title: "Computing Witness", icon: <Fingerprint size={18} /> },
         { title: "Generating SNARK", icon: <Lock size={18} /> },
-        { title: "Network Verify", icon: <Shield size={18} /> },
+        { title: "Network Verify", icon: <Shield size={18} /> }
     ];
 
     const addLog = (msg) => {
-        setStatusLog(prev => [...prev.slice(-8), msg]);
+        setStatusLog((prev) => [...prev.slice(-8), msg]);
     };
 
-    // ─── Core ZK Proof Flow ──────────────────────────────────────────
     const handleFileUpload = async (event) => {
         const file = event.target.files[0];
         if (!file) return;
 
         try {
-            // STEP 1: Read file locally in browser
             setCurrentStep(1);
             addLog(`Reading "${file.name}" (${file.size} bytes)...`);
 
@@ -87,66 +90,66 @@ function App() {
                 reader.readAsText(file);
             });
 
-            await new Promise(r => setTimeout(r, 500));
+            await new Promise((r) => setTimeout(r, 500));
 
-            // STEP 2: Search for the target phrase
             setCurrentStep(2);
-            const phrase = "Confidential: Toxic Waste";
-            const M = phrase.length;    // 25
-            const maxN = 64;            // Circuit chunk size
+            addLog(`Scanning for phrase: "${CIRCUIT_PHRASE}"`);
 
-            addLog(`Scanning for phrase: "${phrase}"`);
-
-            if (!fileText.includes(phrase)) {
+            if (!fileText.includes(CIRCUIT_PHRASE)) {
                 throw new Error("Target phrase not found in document. Cannot generate proof.");
             }
 
-            addLog("✓ Phrase located in document");
-            await new Promise(r => setTimeout(r, 400));
+            addLog("Phrase located in document");
+            await new Promise((r) => setTimeout(r, 400));
 
-            // STEP 3: Build circuit witness
             setCurrentStep(3);
-            addLog("Preparing circuit witness...");
+            addLog("Loading Merkle data for sample document...");
 
-            // Convert string to fixed-size ASCII array
-            const textToAscii = (text, length) => {
-                const arr = new Array(length).fill(0);
-                for (let i = 0; i < Math.min(text.length, length); i++) {
-                    arr[i] = text.charCodeAt(i);
-                }
-                return arr;
-            };
-
-            // Find a 64-byte chunk containing the phrase
-            const phraseIndex = fileText.indexOf(phrase);
-            let startIdx = Math.max(0, phraseIndex - 10);
-            // Ensure phrase fits entirely within the chunk
-            if (startIdx + maxN < phraseIndex + M) {
-                startIdx = phraseIndex; // fallback: start at phrase
+            const merkleResponse = await fetch("/sample_merkle_data.json");
+            if (!merkleResponse.ok) {
+                throw new Error("Merkle data is missing from the client public assets.");
             }
 
-            let chunkText = fileText.substring(startIdx, startIdx + maxN);
-            if (chunkText.length < maxN) {
-                chunkText = chunkText.padEnd(maxN, " ");
+            const merkleData = await merkleResponse.json();
+            const treeDepth = merkleData.treeDepth;
+
+            if (treeDepth > CIRCUIT_MERKLE_DEPTH) {
+                throw new Error(`Document is too large for the compiled circuit. Tree depth ${treeDepth} exceeds circuit depth ${CIRCUIT_MERKLE_DEPTH}.`);
             }
 
-            // Verify the chunk contains the phrase (sanity check)
-            if (!chunkText.includes(phrase)) {
-                throw new Error("Chunk extraction error — phrase not in selected chunk window.");
+            const phraseChunkIndex = merkleData.chunks.findIndex((chunk) =>
+                String.fromCharCode(...chunk).includes(CIRCUIT_PHRASE)
+            );
+
+            if (phraseChunkIndex === -1) {
+                throw new Error("The sample Merkle data does not contain the target phrase.");
             }
 
-            addLog(`Chunk extracted: offset ${startIdx}, size ${maxN}`);
+            const pathElements = [];
+            const pathIndices = [];
+            let currentIndex = phraseChunkIndex;
 
-            // Prepare circuit input
-            // Note: root and pathElements are set to match the circuit's expected format.
-            // In production, these would come from the real Merkle tree builder.
+            for (let level = 0; level < treeDepth; level++) {
+                const isRight = currentIndex % 2;
+                const siblingIndex = isRight ? currentIndex - 1 : currentIndex + 1;
+                pathElements.push(merkleData.tree[level][siblingIndex] || "0");
+                pathIndices.push(isRight.toString());
+                currentIndex = Math.floor(currentIndex / 2);
+            }
+
+            while (pathElements.length < CIRCUIT_MERKLE_DEPTH) {
+                pathElements.push("0");
+                pathIndices.push("0");
+            }
+
+            addLog(`Chunk ${phraseChunkIndex} selected, Merkle depth ${treeDepth}`);
+
             const circuitInput = {
-                root: "0", // Will be computed by the circuit's Merkle checker
-                targetPhrase: textToAscii(phrase, M),
-                documentChunk: textToAscii(chunkText, maxN),
-                pathElements: Array(10).fill("0"), // Merkle path (10 = circuit depth)
-                pathIndices: Array(10).fill("0"),
-                // EdDSA inputs (dummy when ENABLE_EDDSA=0)
+                root: merkleData.merkleRoot,
+                targetPhrase: textToAscii(CIRCUIT_PHRASE, CIRCUIT_PHRASE_LENGTH),
+                documentChunk: merkleData.chunks[phraseChunkIndex],
+                pathElements,
+                pathIndices,
                 Ax: "0",
                 Ay: "0",
                 R8x: "0",
@@ -155,14 +158,12 @@ function App() {
             };
 
             addLog("Witness prepared");
-            await new Promise(r => setTimeout(r, 300));
+            await new Promise((r) => setTimeout(r, 300));
 
-            // STEP 4: Generate ZK-SNARK proof
             setCurrentStep(4);
             addLog("Initializing Groth16 prover (WASM)...");
 
             const startTime = Date.now();
-
             const { proof, publicSignals } = await snarkjs.groth16.fullProve(
                 circuitInput,
                 "/whistleblower.wasm",
@@ -170,43 +171,39 @@ function App() {
             );
 
             const proveTime = ((Date.now() - startTime) / 1000).toFixed(1);
-            addLog(`✓ Proof generated in ${proveTime}s`);
-            addLog(`  Public signals: ${publicSignals.length} values`);
+            addLog(`Proof generated in ${proveTime}s`);
+            addLog(`Public signals: ${publicSignals.length} values`);
 
-            // STEP 5: Send proof to verifier
             setCurrentStep(5);
             addLog("Transmitting proof to verification network...");
 
             const res = await fetch("/verify", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ proof, publicSignals }),
+                body: JSON.stringify({ proof, publicSignals })
             });
 
             const data = await res.json();
-
-            // STEP 6: Show result
             setCurrentStep(6);
 
             if (data.verified) {
                 setIsSuccess(true);
                 setResultTitle("Authentication Verified");
                 setResultMsg("Zero-Knowledge proof verified successfully. The document contains the required phrase and the proof is cryptographically sound.");
-                addLog("✓ VERIFICATION PASSED");
+                addLog("VERIFICATION PASSED");
             } else {
                 setIsSuccess(false);
                 setResultTitle("Verification Failed");
                 setResultMsg(data.message || "The cryptographic proof could not be verified.");
-                addLog("✗ VERIFICATION FAILED: " + (data.message || "Unknown"));
+                addLog("VERIFICATION FAILED: " + (data.message || "Unknown"));
             }
-
         } catch (err) {
             console.error(err);
             setCurrentStep(6);
             setIsSuccess(false);
             setResultTitle("Authentication Error");
             setResultMsg(err.message);
-            addLog("✗ ERROR: " + err.message);
+            addLog("ERROR: " + err.message);
         }
     };
 
@@ -217,10 +214,8 @@ function App() {
         setStatusLog([]);
     };
 
-    // ─── Render ────────────────────────────────────────────────────────
     return (
         <div className="app-layout">
-            {/* 3D Background */}
             <div className="canvas-bg">
                 <Canvas camera={{ position: [0, 0, 5] }}>
                     <ambientLight intensity={0.3} />
@@ -230,7 +225,6 @@ function App() {
             </div>
 
             <div className="split-container">
-                {/* ─── LEFT: Hero ──────────────────────────── */}
                 <section className="hero-panel">
                     <div className="brand">
                         <ShieldAlert className="brand-icon" size={26} />
@@ -243,7 +237,8 @@ function App() {
                             animate={{ opacity: 1, y: 0 }}
                             transition={{ duration: 0.8, ease: "easeOut" }}
                         >
-                            Zero-Knowledge<br />
+                            Zero-Knowledge
+                            <br />
                             <span className="gradient-text">Document Proof</span>
                         </motion.h1>
 
@@ -274,18 +269,16 @@ function App() {
                     <div className="hero-footer">
                         <div className="info-row">
                             <span>v2.0.0</span>
-                            <span>•</span>
+                            <span>|</span>
                             <span>CNS Project</span>
-                            <span>•</span>
+                            <span>|</span>
                             <span>Client-Side Proving</span>
                         </div>
                     </div>
                 </section>
 
-                {/* ─── RIGHT: Command Center ──────────────── */}
                 <section className="command-panel">
                     <div className="glass-card">
-                        {/* Header */}
                         <div className="card-header">
                             <h2>Command Center</h2>
                             <div className="status-pill">
@@ -297,7 +290,6 @@ function App() {
                             </div>
                         </div>
 
-                        {/* Progress Timeline */}
                         <div className="timeline">
                             {steps.map((step, i) => {
                                 const isActive = currentStep === i + 1;
@@ -314,10 +306,8 @@ function App() {
                             })}
                         </div>
 
-                        {/* Dynamic Content */}
                         <div className="card-body">
                             <AnimatePresence mode="wait">
-                                {/* IDLE */}
                                 {currentStep === 0 && (
                                     <motion.div
                                         key="upload"
@@ -330,7 +320,7 @@ function App() {
                                         <div className="dropzone">
                                             <UploadCloud size={44} className="drop-icon" strokeWidth={1.5} />
                                             <h3>Drop classified file here</h3>
-                                            <p>File is read locally — never uploaded to any server.</p>
+                                            <p>File is read locally and never uploaded to any server.</p>
                                             <label className="btn-primary" id="file-upload-btn">
                                                 <input type="file" onChange={handleFileUpload} />
                                                 Browse Secure File
@@ -339,7 +329,6 @@ function App() {
                                     </motion.div>
                                 )}
 
-                                {/* PROCESSING */}
                                 {currentStep > 0 && currentStep < 6 && (
                                     <motion.div
                                         key="processing"
@@ -362,7 +351,7 @@ function App() {
                                                         animate={{ opacity: 1, x: 0 }}
                                                         className="log-line"
                                                     >
-                                                        <span className="log-bullet">›</span>
+                                                        <span className="log-bullet">*</span>
                                                         <span className="log-text">{log}</span>
                                                     </motion.div>
                                                 ))}
@@ -371,7 +360,6 @@ function App() {
                                     </motion.div>
                                 )}
 
-                                {/* COMPLETE */}
                                 {currentStep === 6 && (
                                     <motion.div
                                         key="result"
